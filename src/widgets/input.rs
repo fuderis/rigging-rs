@@ -1,4 +1,7 @@
-use crate::render::{block::Block, widget::Widget};
+use crate::{
+    render::{block::Block, widget::Widget},
+    utils::ansi,
+};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::{
@@ -6,7 +9,7 @@ use std::{
     sync::Arc,
     sync::atomic::{AtomicUsize, Ordering},
 };
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use std::{collections::HashMap, sync::LazyLock};
 use tokio::sync::Mutex;
@@ -17,6 +20,35 @@ static COMMAND_HISTORIES: LazyLock<Mutex<HashMap<u64, Vec<Arc<String>>>>> =
 
 /// A text input widget supporting single-line and multi-line modes, secret masking,
 /// scrolling, and command history buffers.
+///
+/// Returns `Some(text)` on submit (`Enter`, or `Alt+Enter` / `Ctrl+J` in multi-line mode;
+/// the default value is returned for an empty input) and `None` if the user pressed `Esc`
+/// (cancellation is handled by the `Block`).
+///
+/// Long lines scroll horizontally inside the widget; multi-line inputs taller than the terminal are
+/// scrolled vertically by the `Block` (scrollbar included), which keeps the cursor row visible.
+/// The final frame prints the whole text.
+///
+/// # Examples
+///
+/// ```no_run
+/// use rigging::widgets::Input;
+///
+/// # async fn demo() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// let name = Input::new()
+///     .placeholder("your name")
+///     .default_val("anonymous")
+///     .show_cursor(true)
+///     .render()
+///     .await?;
+///
+/// match name {
+///     Some(name) => println!("hello, {name}"),
+///     None => println!("cancelled with Esc"),
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub struct Input {
     /// Default fallback value returned if the input is empty on submit.
     default: Option<String>,
@@ -36,8 +68,6 @@ pub struct Input {
 
     /// Horizontal scrolling offset (in characters).
     pub(crate) h_scroll: AtomicUsize,
-    /// Vertical scrolling offset (in lines).
-    pub(crate) v_scroll: AtomicUsize,
 
     /// Indicates whether the input interaction has ended.
     finished: bool,
@@ -66,7 +96,6 @@ impl Input {
             cursor_line: 0,
             cursor_col: 0,
             h_scroll: AtomicUsize::new(0),
-            v_scroll: AtomicUsize::new(0),
             finished: false,
             is_changed: true,
             buffer_id: None,
@@ -133,55 +162,78 @@ impl Input {
         UnicodeWidthStr::width(visible_chars.as_str())
     }
 
-    /// Returns the relative visual Y position of the cursor relative to the vertical viewport scroll.
+    /// Returns the row of the cursor within the whole text.
+    ///
+    /// Vertical scrolling is done by the `Block`, which keeps this row visible.
     pub fn cursor_rel_y(&self) -> usize {
-        let v_scroll = self.v_scroll.load(Ordering::Relaxed);
-        self.cursor_line.saturating_sub(v_scroll)
+        self.cursor_line
     }
 
-    /// Adjusts horizontal and vertical scroll offsets based on cursor position and viewport dimensions.
-    fn adjust_scroll(&self, visible_width: usize, max_height: usize) {
-        let mut v_scroll = self.v_scroll.load(Ordering::Relaxed);
-        let h_scroll = self.h_scroll.load(Ordering::Relaxed);
+    /// Adjusts the horizontal scroll offset so that the cursor stays inside the field.
+    ///
+    /// `visible_width` is measured in terminal cells, so wide (CJK / emoji) characters scroll correctly.
+    /// Vertical scrolling is not the widget's business: the `Block` does it.
+    fn adjust_scroll(&self, visible_width: usize) {
+        let chars: Vec<char> = self.lines[self.cursor_line].chars().collect();
+        let widths: Vec<usize> = chars
+            .iter()
+            .map(|c| UnicodeWidthChar::width(*c).unwrap_or(0))
+            .collect();
 
-        if self.cursor_line < v_scroll {
-            v_scroll = self.cursor_line;
-        } else if self.cursor_line >= v_scroll + max_height {
-            v_scroll = self.cursor_line + 1 - max_height;
-        }
+        let cursor = self.cursor_col.min(chars.len());
+        let mut h_scroll = self.h_scroll.load(Ordering::Relaxed).min(chars.len());
 
-        let total_lines = self.lines.len();
-        if total_lines <= max_height {
-            v_scroll = 0;
-        } else if v_scroll + max_height > total_lines {
-            v_scroll = total_lines.saturating_sub(max_height);
-        }
-
-        self.v_scroll.store(v_scroll, Ordering::Relaxed);
-
-        let line_len = char_count(&self.lines[self.cursor_line]);
-        let mut new_h_scroll = h_scroll;
-
-        if visible_width > 0 {
-            if self.cursor_col < new_h_scroll {
-                new_h_scroll = self.cursor_col;
-            } else if self.cursor_col >= new_h_scroll + visible_width {
-                new_h_scroll = self.cursor_col - visible_width + 1;
-            }
-
-            if line_len > visible_width {
-                let max_possible_scroll = line_len.saturating_sub(visible_width);
-                if new_h_scroll > max_possible_scroll {
-                    new_h_scroll = max_possible_scroll;
-                }
-            } else {
-                new_h_scroll = 0;
-            }
+        if visible_width == 0 || visible_width == usize::MAX {
+            h_scroll = 0;
         } else {
-            new_h_scroll = 0;
+            let span = |from: usize, to: usize| -> usize { widths[from..to].iter().sum() };
+            // the cursor occupies at least one cell (the width of the char under it, or a blank at the end)
+            let cursor_cell = widths.get(cursor).copied().unwrap_or(1).max(1);
+
+            if cursor < h_scroll {
+                h_scroll = cursor;
+            }
+
+            // scroll right until the cursor cell fits
+            while h_scroll < cursor && span(h_scroll, cursor) + cursor_cell > visible_width {
+                h_scroll += 1;
+            }
+
+            // scroll back left while the free space at the right edge allows it
+            while h_scroll > 0 && span(h_scroll - 1, chars.len()) + 1 <= visible_width {
+                h_scroll -= 1;
+            }
         }
 
-        self.h_scroll.store(new_h_scroll, Ordering::Relaxed);
+        self.h_scroll.store(h_scroll, Ordering::Relaxed);
+    }
+
+    /// Renders the whole input (no scrolling, long lines are wrapped) for the final frame.
+    fn render_full(&self, max_width: Option<usize>) -> Vec<String> {
+        let is_entirely_empty = self.lines.len() == 1 && self.lines[0].is_empty();
+
+        let source: Vec<String> = if is_entirely_empty {
+            vec![self.placeholder.clone().unwrap_or_default()]
+        } else if self.secret {
+            self.lines.iter().map(|l| "*".repeat(char_count(l))).collect()
+        } else {
+            self.lines.clone()
+        };
+
+        let mut out = Vec::with_capacity(source.len());
+        for line in source {
+            let wrapped = match max_width {
+                Some(w) if w > 0 => ansi::wrap_terminal_text(&line, w),
+                _ => vec![line],
+            };
+
+            if wrapped.is_empty() {
+                out.push(String::new());
+            } else {
+                out.extend(wrapped);
+            }
+        }
+        out
     }
 }
 
@@ -192,6 +244,11 @@ impl Widget for Input {
 
     fn is_finished(&self) -> bool {
         self.finished
+    }
+
+    fn uses_navigation_keys(&self) -> bool {
+        // arrows / Home / End move the cursor; the Block scrolls to the cursor row
+        true
     }
 
     fn is_changed(&self) -> bool {
@@ -339,7 +396,11 @@ impl Widget for Input {
         }
 
         // manual editing resets history navigation mode
-        if is_backspace || is_delete || is_delete_word || matches!(code, KeyCode::Char(_)) {
+        if is_backspace
+            || is_delete
+            || is_delete_word
+            || matches!(code, KeyCode::Char(_) | KeyCode::Tab)
+        {
             self.history_idx = None;
         }
 
@@ -443,6 +504,12 @@ impl Widget for Input {
                     self.cursor_line += 1;
                     self.cursor_col = 0;
                 }
+                KeyCode::Tab if !is_ctrl && !is_alt => {
+                    // a real tab would break the cursor math: insert spaces instead
+                    let byte_idx = char_to_byte_idx(&self.lines[self.cursor_line], self.cursor_col);
+                    self.lines[self.cursor_line].insert_str(byte_idx, "    ");
+                    self.cursor_col += 4;
+                }
                 KeyCode::Char(c) if !is_ctrl && !is_alt => {
                     let byte_idx = char_to_byte_idx(&self.lines[self.cursor_line], self.cursor_col);
                     self.lines[self.cursor_line].insert(byte_idx, c);
@@ -457,47 +524,39 @@ impl Widget for Input {
         &mut self,
         _state: &Arc<()>,
         max_width: Option<usize>,
-        max_height: Option<usize>,
-        _is_final: bool,
+        is_final: bool,
     ) -> Vec<String> {
-        let width = max_width.unwrap_or(usize::MAX);
-        let visible_height = if self.multiline {
-            max_height.unwrap_or(10)
-        } else {
-            1
-        };
+        self.is_changed = false;
 
-        self.adjust_scroll(width, visible_height);
+        if is_final {
+            return self.render_full(max_width);
+        }
 
-        let mut result = Vec::with_capacity(visible_height);
-        let v_scroll = self.v_scroll.load(Ordering::Relaxed);
+        // all rows are rendered: the Block scrolls them vertically and keeps the cursor row visible
+        let text_width = max_width.unwrap_or(usize::MAX);
+        self.adjust_scroll(text_width);
+
         let h_scroll = self.h_scroll.load(Ordering::Relaxed);
-
         let is_entirely_empty = self.lines.len() == 1 && self.lines[0].is_empty();
 
-        for row in 0..visible_height {
-            let line_idx = v_scroll + row;
-            if line_idx < self.lines.len() {
-                let line = &self.lines[line_idx];
+        let mut result = Vec::with_capacity(self.lines.len());
 
-                if is_entirely_empty && line_idx == 0 {
-                    let placeholder = self.placeholder.as_deref().unwrap_or("");
-                    let char_start = h_scroll.min(char_count(placeholder));
-                    let byte_start = char_to_byte_idx(placeholder, char_start);
-                    result.push(clip_to_width(&placeholder[byte_start..], width));
-                } else if self.secret {
-                    let stars = "*".repeat(char_count(line));
-                    let char_start = h_scroll.min(stars.len());
-                    result.push(clip_to_width(&stars[char_start..], width));
-                } else {
-                    let char_start = h_scroll.min(char_count(line));
-                    let byte_start = char_to_byte_idx(line, char_start);
-                    result.push(clip_to_width(&line[byte_start..], width));
-                }
+        for (line_idx, line) in self.lines.iter().enumerate() {
+            if is_entirely_empty && line_idx == 0 {
+                // the placeholder is usually styled: clip it ANSI-aware (an empty input never scrolls)
+                let placeholder = self.placeholder.as_deref().unwrap_or("");
+                result.push(ansi::truncate_str(placeholder, text_width));
+            } else if self.secret {
+                let stars = "*".repeat(char_count(line));
+                let char_start = h_scroll.min(stars.len());
+                result.push(clip_to_width(&stars[char_start..], text_width));
+            } else {
+                let char_start = h_scroll.min(char_count(line));
+                let byte_start = char_to_byte_idx(line, char_start);
+                result.push(clip_to_width(&line[byte_start..], text_width));
             }
         }
 
-        self.is_changed = false;
         result
     }
 
@@ -569,4 +628,183 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .nth(char_idx)
         .map(|(idx, _)| idx)
         .unwrap_or(s.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn type_str(block: &mut Block<Input>, text: &str) {
+        for ch in text.chars() {
+            block.process_key(key(KeyCode::Char(ch)));
+        }
+    }
+
+    fn frame(block: &mut Block<Input>, w: usize, rows: Option<usize>) -> Vec<String> {
+        block.render_frame_with_viewport(w, rows, false)
+    }
+
+    #[test]
+    fn enter_submits_trimmed_text() {
+        let mut block = Input::new();
+        type_str(&mut block, "  hello ");
+        block.process_key(key(KeyCode::Enter));
+
+        assert!(block.inner.is_finished());
+        assert_eq!(block.inner.extract_output(), "hello");
+    }
+
+    #[test]
+    fn empty_submit_returns_default_or_empty_string() {
+        let mut block = Input::new().default_val("fallback");
+        block.process_key(key(KeyCode::Enter));
+        assert_eq!(block.inner.extract_output(), "fallback");
+
+        let mut block = Input::new();
+        block.process_key(key(KeyCode::Enter));
+        assert_eq!(block.inner.extract_output(), "");
+    }
+
+    #[test]
+    fn esc_is_handled_by_the_block_even_with_text() {
+        let mut block = Input::new().default_val("fallback");
+        type_str(&mut block, "abc");
+        assert!(block.process_key(key(KeyCode::Esc)));
+
+        assert!(block.is_cancelled());
+        assert!(!block.inner.is_finished(), "the widget never sees Esc");
+    }
+
+    #[test]
+    fn multiline_enter_inserts_newline_and_alt_enter_submits() {
+        let mut block = Input::new().multiline(true);
+        type_str(&mut block, "a");
+        block.process_key(key(KeyCode::Enter));
+        type_str(&mut block, "b");
+        assert!(!block.inner.is_finished());
+
+        block.process_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        assert_eq!(block.inner.extract_output(), "a\nb");
+    }
+
+    #[test]
+    fn tab_inserts_spaces() {
+        let mut block = Input::new();
+        block.process_key(key(KeyCode::Tab));
+        assert_eq!(block.inner.lines[0], "    ");
+        assert_eq!(block.inner.cursor_col, 4);
+    }
+
+    #[test]
+    fn long_line_scrolls_and_cursor_stays_inside_width() {
+        let mut block = Input::new();
+        type_str(&mut block, &"x".repeat(100));
+
+        let lines = frame(&mut block, 21, None);
+        assert_eq!(lines.len(), 1);
+        assert!(crate::utils::ansi::visible_width(&lines[0]) <= 20);
+        assert!(block.inner.cursor_rel_x() < 20, "cursor must not leave the field");
+
+        block.process_key(key(KeyCode::Home));
+        let _ = frame(&mut block, 21, None);
+        assert_eq!(block.inner.cursor_rel_x(), 0);
+    }
+
+    #[test]
+    fn wide_characters_scroll_by_cells() {
+        let mut block = Input::new();
+        type_str(&mut block, &"漢".repeat(30)); // 60 cells
+
+        let lines = frame(&mut block, 22, None);
+        assert!(crate::utils::ansi::visible_width(&lines[0]) <= 21);
+        assert!(block.inner.cursor_rel_x() < 21);
+    }
+
+    #[test]
+    fn multiline_is_windowed_by_the_block_and_follows_the_cursor() {
+        let mut block = Input::new().multiline(true).show_cursor(true);
+        for i in 0..30 {
+            type_str(&mut block, &format!("row{i}"));
+            block.process_key(key(KeyCode::Enter));
+        }
+
+        // the cursor is on the last (empty) line
+        let lines = frame(&mut block, 30, Some(5));
+        assert_eq!(lines.len(), 5);
+        assert!(block.calculate_cursor_offset().is_some());
+        let (_, row) = block.calculate_cursor_offset().unwrap();
+        assert!((row as usize) < 5);
+        assert!(lines.iter().any(|l| l.contains('┃')), "scrollbar expected");
+
+        // moving the cursor up scrolls the window up
+        for _ in 0..20 {
+            block.process_key(key(KeyCode::Up));
+        }
+        let lines = frame(&mut block, 30, Some(5));
+        assert_eq!(lines.len(), 5);
+        let (_, row) = block.calculate_cursor_offset().unwrap();
+        assert!((row as usize) < 5);
+    }
+
+    #[test]
+    fn arrows_move_the_cursor_instead_of_scrolling() {
+        let mut block = Input::new().multiline(true);
+        for i in 0..30 {
+            type_str(&mut block, &format!("row{i}"));
+            block.process_key(key(KeyCode::Enter));
+        }
+        let before = block.inner.cursor_line;
+        block.process_key(key(KeyCode::Up));
+        assert_eq!(block.inner.cursor_line, before - 1);
+    }
+
+    #[test]
+    fn zero_rows_do_not_panic() {
+        let mut block = Input::new().multiline(true);
+        type_str(&mut block, "abc");
+        let lines = frame(&mut block, 10, Some(0));
+        assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn final_render_prints_the_whole_text() {
+        let mut block = Input::new().multiline(true);
+        for i in 0..30 {
+            type_str(&mut block, &format!("row{i}"));
+            block.process_key(key(KeyCode::Enter));
+        }
+        let lines = block.render_frame_with_viewport(30, None, true);
+        assert!(lines.len() >= 30);
+    }
+
+    #[test]
+    fn secret_never_renders_the_text() {
+        let mut block = Input::new().secret(true);
+        type_str(&mut block, "hunter2");
+        let lines = frame(&mut block, 30, None);
+        assert!(!lines[0].contains("hunter2"));
+        assert!(lines[0].contains("*******"));
+    }
+
+    #[tokio::test]
+    async fn history_navigation_restores_previous_entries() {
+        const ID: u64 = 0xDEAD_BEEF;
+        Input::remove_buffer(ID).await;
+
+        let mut block = Input::new().use_buffer(ID, Some(10));
+        type_str(&mut block, "first");
+        block.process_key(key(KeyCode::Enter));
+        // history is stored by a spawned task
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let mut block = Input::new().use_buffer(ID, Some(10));
+        block.process_key(key(KeyCode::Up));
+        assert_eq!(block.inner.lines[0], "first");
+
+        Input::remove_buffer(ID).await;
+    }
 }

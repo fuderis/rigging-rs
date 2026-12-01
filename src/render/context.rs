@@ -82,6 +82,13 @@ impl<T: Clone + Send + Sync + 'static, E: Send + 'static> Context<T, E> {
         self.send_command(Command::Finish);
     }
 
+    /// Returns `true` once the renderer has gone away (the widget finished or the user cancelled it with `Esc`).
+    ///
+    /// Long-running handlers should poll this and stop working when it turns `true`.
+    pub fn is_cancelled(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     /// Runs nested `Block<SubW>` and returns its result.
     ///
     /// # Параметры
@@ -93,7 +100,7 @@ impl<T: Clone + Send + Sync + 'static, E: Send + 'static> Context<T, E> {
         sub_block: Block<SubW>,
         position: SubWidgetPosition,
         keep_rendered: bool,
-    ) -> Result<SubW::Output, Error>
+    ) -> Result<Option<SubW::Output>, Error>
     where
         SubW: Widget + Send + 'static,
         SubW::Output: Send + 'static,
@@ -111,11 +118,13 @@ impl<T: Clone + Send + Sync + 'static, E: Send + 'static> Context<T, E> {
     }
 
     /// Simplified method for displaying a sub-widget (by default, it blurs its frame after exiting).
+    ///
+    /// Resolves to `None` if the user cancelled the sub-widget with `Esc`.
     pub async fn show_sub_widget<SubW>(
         &self,
         sub_block: Block<SubW>,
         position: SubWidgetPosition,
-    ) -> Result<SubW::Output, Error>
+    ) -> Result<Option<SubW::Output>, Error>
     where
         SubW: Widget + Send + 'static,
         SubW::Output: Send + 'static,

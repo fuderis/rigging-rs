@@ -10,7 +10,7 @@ use rigging::{
     style::{Align, BorderStyle, LineStyle, Margin, Padding, SpinnerStyle},
     widgets::{
         Input, Text,
-        confirm::{ConfirmPrompt, Confirmation},
+        confirm::{Confirm, ConfirmPrompt},
     },
 };
 
@@ -57,7 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>
         // -----------------------------------------------------------------
         // 1. Input Phase (User Query)
         // -----------------------------------------------------------------
-        let user_query = Input::new()
+        let Some(user_query) = Input::new()
             .placeholder("Enter instructions...".with(ALT_COLOR))
             .title(" Prompt ".bold().with(BRAND_COLOR), Align::TopLeft)
             .title(
@@ -78,7 +78,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>
             .multiline(true)
             .clear_after(true)
             .render()
-            .await?;
+            .await?
+        else {
+            // Esc: leave the chat
+            return Ok(());
+        };
 
         let trimmed_query = user_query.trim().to_string();
 
@@ -138,26 +142,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>
                 // --- Step B: Push Sub-Widget via Context Runner ---
                 let confirm_widget =
                     ConfirmPrompt::new("Execute action with elevated root (sudo) privileges?")
-                        .default(Confirmation::No)
+                        .default(Confirm::No)
                         .border_style(BorderStyle::Rounded)
                         .border_color(BRAND_COLOR)
                         .background_color(BG_COLOR)
                         .clear_after(true);
 
-                let confirmation_result: std::io::Result<Option<Confirmation>> = ctx
-                    .push_sub_widget(SubWidgetPosition::Replace, false, move |writer, width| {
-                        Box::pin(async move {
-                            let (res, lines) = confirm_widget.render_to(writer, width).await?;
-                            Ok((Box::new(res) as Box<dyn std::any::Any + Send>, lines))
-                        })
-                    })
+                // `None` means the user pressed Esc, an `Err` means the render loop is gone
+                let confirmation_result = ctx
+                    .show_sub_widget(confirm_widget, SubWidgetPosition::Replace)
                     .await;
 
                 // --- Step C: Streaming LLM Response ---
                 let mut body_buffer = String::new();
 
                 match confirmation_result {
-                    Ok(Some(Confirmation::Yes)) => {
+                    Ok(Some(Confirm::Yes | Confirm::Always)) => {
                         body_buffer.push_str("> **Privileged Execution Context Active**\n\n");
                     }
                     _ => {
@@ -175,6 +175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>
 
                 ctx.finish();
             })
+            .cancellable(true)
             .blink_color(BLINK_COLOR);
 
         #[cfg(feature = "markdown")]
@@ -184,7 +185,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>
             text = text.code_color(ALT_COLOR);
         }
 
-        text.render().await?;
+        if text.render().await?.is_none() {
+            println!("Response aborted (Esc).");
+        }
     }
 }
 

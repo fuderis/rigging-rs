@@ -227,11 +227,15 @@ impl Widget for Print {
         true
     }
 
+    fn cancel_on_esc(&self) -> bool {
+        // static output finishes at once, there is nothing to cancel
+        false
+    }
+
     fn render_frame(
         &mut self,
         _state: &Arc<Self::State>,
         max_width: Option<usize>,
-        _max_height: Option<usize>,
         _is_final: bool,
     ) -> Vec<String> {
         let mut lines = Vec::new();
@@ -393,16 +397,17 @@ impl Widget for Print {
                         _ => formatted_body.lines().map(String::from).collect(),
                     };
 
+                    // an empty message still shows its icon
+                    if wrapped_lines.is_empty() {
+                        lines.push(format!("{icon_prefix}\x1b[0m"));
+                    }
+
                     for (line_idx, line) in wrapped_lines.into_iter().enumerate() {
                         if line_idx == 0 {
                             lines.push(format!("{icon_prefix}{line}\x1b[0m"));
                         } else {
                             lines.push(format!("{indent_padding}{line}\x1b[0m"));
                         }
-                    }
-
-                    if lines.is_empty() {
-                        lines.push(icon_prefix);
                     }
                 }
 

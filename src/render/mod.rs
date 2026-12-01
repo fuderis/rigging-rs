@@ -1,4 +1,5 @@
 pub mod guard;
+pub mod scroll;
 
 pub mod block;
 pub use block::Block;
@@ -7,7 +8,7 @@ pub mod context;
 pub use context::{Context, SubWidgetPosition};
 
 pub mod widget;
-pub use widget::Widget;
+pub use widget::{ScrollMode, Widget};
 
 #[cfg(feature = "highlight")]
 pub mod highlight;

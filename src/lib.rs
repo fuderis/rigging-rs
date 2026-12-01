@@ -2,6 +2,8 @@
 mod error;
 mod prelude;
 
+pub use error::Error;
+
 pub mod utils;
 
 pub mod state;

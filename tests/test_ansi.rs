@@ -1,5 +1,5 @@
 use crossterm::style::Stylize;
-use rigging::render::ansi;
+use rigging::utils::ansi;
 
 #[cfg(test)]
 mod tests {

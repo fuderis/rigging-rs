@@ -22,6 +22,13 @@ precise frame re-rendering, code syntax highlighting, and user input handling.
   * **`Input`**: Multi-line input with support for placeholders, custom hotkeys (such as `Alt+Enter` to submit), padded layouts,
     standard `Vi` keybindings, and `Vim` navigation via `Alt + j/k/h/l`.
   * **`Text`**: Rendering text, animated spinners (`SpinnerStyle`), asynchronous data streams, and Markdown.
+  * **`ConfirmPrompt`**, **`SelectMenu`**, **`ProgressBar`**, **`Print`**: confirmation prompts, selection menus, progress bars and styled static output.
+
+* **The `Block` does the hard part, widgets stay trivial**: a widget only turns its state into lines. Borders, padding, scrolling,
+  the scrollbar, `Esc` / `Ctrl+C`, redraws, resize and the final output are handled by `Block` - for *every* widget,
+  including your own.
+
+* **`Block::render` returns `Option<T>`**: `None` means the user pressed `Esc`.
 
 * **Markdown Support (`feature = "markdown"`)**: Automatic parsing and formatting for lists, tables, blockquotes, headers, and code blocks.
 
@@ -47,8 +54,12 @@ precise frame re-rendering, code syntax highlighting, and user input handling.
 
 | Feature     | Description                                                                 |
 | ---         | ---                                                                         |
+| `parser`    | Command parser (`Commands`).                                                |
+| `render`    | Rendering engine (`Block`, `Widget`, `Context`).                            |
+| `widgets`   | Built-in widgets (implies `render`).                                        |
 | `markdown`  | Enables parsing and rich rendering of Markdown syntax in the `Text` widget. |
 | `highlight` | Enables syntax highlighting within Markdown code blocks via Tree-sitter.    |
+| `full`      | Everything above.                                                           |
 
 
 ## Architecture and Core API
@@ -60,7 +71,7 @@ The framework is built around two fundamental concepts:
 
 ### The `Widget` Trait
 
-```rust
+```rust,ignore
 use rigging::crossterm::event::KeyEvent;
 
 pub trait Widget {
@@ -89,16 +100,16 @@ pub trait Widget {
         true
     }
 
-    /// Renders a frame using the latest immutable snapshot of `State`.
+    /// Renders **all** lines of the widget using the latest immutable snapshot of `State`.
+    /// The widget never cares about the terminal height: the `Block` scrolls what does not fit.
     ///
     /// # Arguments
     /// * `state` - Read-only snapshot of the shared state.
-    /// * `max_width` - Optional horizontal bounding constraint.
-    /// * `max_height` - Optional vertical bounding constraint.
+    /// * `max_width` - Optional horizontal bounding constraint (borders, padding and scrollbar already subtracted).
     /// * `is_final` - `true` if this is the final render pass before termination.
-    fn render_frame(&mut self, state: &Arc<Self::State>, max_width: Option<usize>, max_height: Option<usize>, is_final: bool) -> Vec<String>;
+    fn render_frame(&mut self, state: &Arc<Self::State>, max_width: Option<usize>, is_final: bool) -> Vec<String>;
 
-    /// Handles raw keyboard input events from the terminal.
+    /// Handles raw keyboard input events. `Esc` (cancel) and the scroll keys are consumed by the `Block`.
     fn handle_key(&mut self, _key: KeyEvent) {}
 
     /// Handles custom domain events emitted from background tasks or `Context`.
@@ -117,16 +128,121 @@ pub trait Widget {
     /// Allows the widget instance to persist in memory (e.g., inside terminal history)
     /// while yielding its output to the engine.
     fn extract_output(&mut self) -> Self::Output;
+
+    // ---- optional hints for the Block (every one has a default) ----
+
+    /// Rows `(top, bottom)` that stay on screen while the rest scrolls (a menu prompt, a key hint).
+    fn pinned_rows(&self) -> (usize, usize) { (0, 0) }
+
+    /// Rows `start..end` that must stay visible (the selected item). Default: the cursor row.
+    fn focus_rows(&self) -> Option<(usize, usize)> { None }
+
+    /// `ScrollMode::Top` (default) or `ScrollMode::FollowTail` for logs and streams.
+    fn scroll_mode(&self) -> ScrollMode { ScrollMode::Top }
+
+    /// `true` if the widget uses `↑ ↓ PageUp PageDown Home End` itself (menus, text fields).
+    fn uses_navigation_keys(&self) -> bool { false }
+
+    /// Whether `Esc` cancels the widget by default (passive widgets return `false`).
+    fn cancel_on_esc(&self) -> bool { true }
+
+    /// Rows of the scrollable area in the last frame (for page-wise navigation).
+    fn on_viewport(&mut self, _view_rows: usize) {}
 }
 ```
 
-## Input Widget & Vi/Vim Navigation
+## Built-in Widgets
 
-The built-in `Input` widget provides full-featured text entry capabilities:
+`Block::render` returns **`Option<Output>`** for every widget: **`Some(value)`** on completion and **`None`** when the user
+cancels with `Esc`. Widgets themselves only produce the plain `Output` and know nothing about cancellation.
+
+| Widget          | `Output`   | Widget keys                                                      | Esc                    |
+| ---             | ---        | ---                                                              | ---                    |
+| `Input`         | `String`   | `Enter` (single-line), `Alt+Enter` / `Ctrl+J` (multi-line)       | cancels                |
+| `ConfirmPrompt` | `Confirm`  | `y` / `n` / `a`, `Enter` (default)                               | cancels                |
+| `SelectMenu`    | `usize`    | `↑↓ j k`, `PgUp PgDn`, `Home End`, digits, `Enter` / `Ctrl+J`    | cancels                |
+| `Text`          | `()`       | -                                                                | opt-in `.cancellable(true)` |
+| `ProgressBar`   | `()`       | -                                                                | opt-in `.cancellable(true)` |
+| `Print`         | `()`       | -                                                                | -                      |
+
+A running handler can detect the abort with `ctx.is_cancelled()`.
+
+```rust,ignore
+use rigging::widgets::{Confirm, ConfirmPrompt, Input, SelectMenu};
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+let Some(name) = Input::new().placeholder("name").show_cursor(true).render().await? else {
+    return Ok(()); // Esc
+};
+
+let profiles = vec!["Fast", "Balanced", "Small"];
+let Some(idx) = SelectMenu::new("Profile:", profiles.clone()).render().await? else {
+    return Ok(());
+};
+
+match ConfirmPrompt::new(format!("Create **{name}** with `{}`?", profiles[idx]))
+    .default(Confirm::Yes)
+    .render()
+    .await?
+{
+    Some(answer) if answer.confirmed() => println!("created"),
+    Some(_) => println!("declined"),
+    None => println!("cancelled"),
+}
+# Ok(())
+# }
+```
+
+> `Confirmation` was renamed to `Confirm` in 0.8.
+
+### Input & Vi/Vim Navigation
 
 * **Vi-Standard Shortcuts**: Supports standard Vi text editing operations and keybindings out of the box.
 * **Vim Cursor Navigation**: Fast inline cursor movement using `Alt + h` (left), `Alt + j` (down), `Alt + k` (up), and `Alt + l` (right).
 * **Multi-line Support**: Allows multi-line editing with submission triggers `Alt+Enter` or `Ctrl + j`.
+* **Unicode-aware scrolling**: long lines scroll by terminal cells (CJK and emoji are safe); multi-line inputs taller than the screen scroll vertically.
+* **History**: `use_buffer(id, limit)` enables `↑`/`↓` command history.
+
+### Scrolling, scrollbar, cancellation: all in `Block`
+
+Content that does not fit is never allowed to tear the screen. `Block` computes the rows it may use (the terminal height and
+`max_height`, minus borders, padding and margins) and, if the widget returns more lines, shows a **window** of them:
+
+* a **scrollbar** is drawn in the last column (`Block::scrollbar_color(Color)`, dark grey by default);
+* `↑` `↓` `PageUp` `PageDown` `Home` `End` (and `j` `k` `g` `G`) scroll the window - unless the widget
+  declares `uses_navigation_keys()` (menus, text fields), then the window follows the widget's `focus_rows()` / cursor row;
+* `pinned_rows()` keeps a header/footer on screen (`SelectMenu` pins its prompt, a multi-line `ConfirmPrompt` pins its `[y/n]` hint);
+* `ScrollMode::FollowTail` sticks to the end of a growing stream (`Text`) until the user scrolls up, `End` resumes;
+* `Esc` cancels the widget (`Block::cancellable(bool)` overrides the widget's default), `Ctrl+C` restores the terminal and exits
+  (or calls `Block::on_exit`).
+
+So a custom widget gets all of it for free:
+
+```rust,ignore
+use rigging::render::{Block, Widget};
+use std::sync::Arc;
+
+struct Log(Vec<String>);
+
+impl Widget for Log {
+    type State = ();
+    type Output = ();
+    type Event = ();
+
+    fn render_frame(&mut self, _: &Arc<()>, _width: Option<usize>, _final: bool) -> Vec<String> {
+        self.0.clone() // any number of lines: scrolling, scrollbar and Esc are the Block's job
+    }
+
+    fn extract_output(&mut self) {}
+}
+
+// `Esc` returns None; PageUp/PageDown/Home/End scroll
+let finished = Block::new(Log(lines), ()).scrollbar_color(Color::Cyan).render().await?;
+```
+
+When a widget finishes, its **full** content is printed into the normal terminal flow (it scrolls into the terminal history),
+so nothing is lost even if it was taller than the window.
 
 ## Code Highlighting and Themes (`feature = "highlight"`)
 
@@ -144,7 +260,7 @@ When the `highlight` feature is enabled, code blocks within Markdown are syntax-
 
 You can fully customize the color palette to match your interface:
 
-```rust
+```rust,ignore
 use rigging::Color;
 
 #[derive(Debug, Clone, Copy)]
@@ -166,25 +282,29 @@ pub struct CodeTheme {
 
 ## Viewport Management and Terminal Resizing
 
-1. **Dynamic Viewport**: During interactive execution (e.g., while an AI streams a long response),
-  the widget restricts its height to the current terminal viewport (`viewport_height`).
-  If output exceeds screen height, the view automatically scrolls to display the **latest lines**.
+1. **Dynamic Viewport**: During interactive execution the frame height is limited to
+   `min(max_height, terminal rows)`, so relative cursor movements always stay on screen. The `Block` scrolls the widget inside this window.
 
-2. **Final Expansion**: When a widget completes its execution (`is_finished() == true`), height constraints are removed (`max_height = None`),
-  the temporary dynamic frame is cleared, and the complete widget content is printed into the terminal stream. This eliminates truncated artifacts in terminal scrollback history.
+2. **Final Expansion**: When a widget completes (`is_finished() == true`, a handler called `ctx.finish()`, or the user cancelled it),
+   height constraints are removed, the temporary frame is erased and the complete content is printed into the terminal stream.
+   Frames taller than the window simply scroll into the terminal history - no cursor tricks that could tear the output.
 
-3. **ANSI & Unicode Line Wrapping**: During line wrapping, active ANSI formatting sequence states are preserved and automatically prepended to line continuations.
-  Visual character widths are computed via `unicode-width` to guarantee exact alignment regardless of Emojis or wide characters.
+3. **Stable Geometry**: tabs, `\r`, wide characters and ANSI styles are normalised *before* the frame width is measured, lines that are still
+   too wide are cut, titles are trimmed to the border, and `min_height` / `height` pad the frame, so borders never shift.
 
-4. **Resize Handling**: On terminal window resize events (`Event::Resize`), border caches are cleared, previous frames are wiped,
-  and cursor positions are reset to ensure a clean re-render under new dimensions.
+4. **Sub-widgets** (`Context::show_sub_widget`) can run on top of a running widget (`Replace`, `Above`, `Below`). Terminal guards are re-entrant:
+   finishing a sub-widget (for example a `ConfirmPrompt`) no longer switches the terminal back to cooked mode for its parent.
+
+5. **Resize Handling**: On `Event::Resize` the frame is erased from its first row and redrawn in place; the output printed above the widget is left untouched.
+
+6. **ANSI & Unicode Line Wrapping**: active ANSI sequences are carried across line breaks; widths are computed with `unicode-width`.
 
 ## Complete Example: AI CLI Chat
 
 Below is a full example demonstrating the built-in `Input` and `Text` widgets to build an AI CLI chat with an asynchronous loading spinner (`SpinnerStyle`),
 streaming Markdown output, and custom color palettes.
 
-```rust
+```rust,ignore
 use std::time::Duration;
 
 use rigging::{
@@ -193,7 +313,7 @@ use rigging::{
     style::{Align, BorderStyle, LineStyle, Margin, Padding, SpinnerStyle},
     widgets::{
         Input, Text,
-        confirm::{ConfirmPrompt, Confirmation},
+        confirm::{Confirm, ConfirmPrompt},
     },
 };
 
@@ -302,26 +422,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>
                 // --- Step B: Push Sub-Widget via Context Runner ---
                 let confirm_widget =
                     ConfirmPrompt::new("Execute action with elevated root (sudo) privileges?")
-                        .default(Confirmation::No)
+                        .default(Confirm::No)
                         .border_style(BorderStyle::Rounded)
                         .border_color(BRAND_COLOR)
                         .background_color(BG_COLOR)
                         .clear_after(true);
 
-                let confirmation_result: std::io::Result<Option<Confirmation>> = ctx
-                    .push_sub_widget(SubWidgetPosition::Replace, false, move |writer, width| {
-                        Box::pin(async move {
-                            let (res, lines) = confirm_widget.render_to(writer, width).await?;
-                            Ok((Box::new(res) as Box<dyn std::any::Any + Send>, lines))
-                        })
-                    })
+                // `None` means the user pressed Esc
+                let confirmation_result = ctx
+                    .show_sub_widget(confirm_widget, SubWidgetPosition::Replace)
                     .await;
 
                 // --- Step C: Streaming LLM Response ---
                 let mut body_buffer = String::new();
 
                 match confirmation_result {
-                    Ok(Some(Confirmation::Yes)) => {
+                    Ok(Some(Confirm::Yes | Confirm::Always)) => {
                         body_buffer.push_str("> **Privileged Execution Context Active**\n\n");
                     }
                     _ => {

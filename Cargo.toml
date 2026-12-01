@@ -3,7 +3,7 @@ name = "rigging"
 description = "An asynchronous TUI framework for Rust designed to create reactive inline terminal interfaces."
 keywords = ["tui", "ui", "terminal", "interface", "framework"]
 categories = ["development-tools"]
-version = "0.7.0"
+version = "0.8.0"
 license = "MIT"
 authors = ["Bulat Sh. <synapdrake@ya.ru>"]
 repository = "https://github.com/fuderis/rigging-rs"
@@ -46,7 +46,7 @@ full = ["parser", "render", "widgets", "markdown", "highlight"]
 parser = []
 
 render = ["tokio/sync", "tokio/rt", "tokio/time"]
-widgets = []
+widgets = ["render"]
 
 markdown = ["dep:markdown"]
 highlight = [
@@ -54,3 +54,22 @@ highlight = [
   "dep:tree-sitter-python", "dep:tree-sitter-javascript", "dep:tree-sitter-typescript", "dep:tree-sitter-go",
   "dep:tree-sitter-json", "dep:tree-sitter-yaml", "dep:adot-tree-sitter-toml"
 ]
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "sync"] }
+
+[[example]]
+name = "cli"
+required-features = ["widgets"]
+
+[[example]]
+name = "test"
+required-features = ["widgets"]
+
+[[example]]
+name = "args"
+required-features = ["parser"]
+
+[[example]]
+name = "scroll"
+required-features = ["widgets"]
