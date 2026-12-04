@@ -294,6 +294,49 @@ impl Markdown {
 
             Node::Table(t) => self.render_table(t, max_width),
 
+            Node::Link(l) => {
+                let label = l
+                    .children
+                    .iter()
+                    .map(|child| self.render_node(child, max_width, indent))
+                    .collect::<String>();
+
+                let styled = label.clone().underlined().to_string();
+
+                let url_plain = l.url.strip_prefix("mailto:").unwrap_or(&l.url);
+                if label.is_empty() || label == url_plain || label == l.url {
+                    styled
+                } else {
+                    format!("{} ({})", styled, l.url.as_str().dim())
+                }
+            }
+
+            Node::LinkReference(l) => l
+                .children
+                .iter()
+                .map(|child| self.render_node(child, max_width, indent))
+                .collect::<String>()
+                .underlined()
+                .to_string(),
+
+            Node::Image(img) => {
+                if img.alt.is_empty() {
+                    format!("[image] ({})", img.url.as_str().dim())
+                } else {
+                    format!("[{}] ({})", img.alt, img.url.as_str().dim())
+                }
+            }
+
+            Node::Delete(d) => d
+                .children
+                .iter()
+                .map(|child| self.render_node(child, max_width, indent))
+                .collect::<String>()
+                .crossed_out()
+                .to_string(),
+
+            Node::Break(_) => "\n".to_string(),
+
             _ => String::new(),
         }
     }
