@@ -10,6 +10,8 @@ use std::str::FromStr;
 pub struct Context {
     /// Internal lookup map storing raw argument keys and their extracted string values.
     pub args: HashMap<String, String>,
+    /// Values captured by catch-all `{name..}` patterns, kept as separate arguments.
+    pub lists: HashMap<String, Vec<String>>,
 }
 
 impl Context {
@@ -118,5 +120,44 @@ impl Context {
             .get(key)
             .map(|v| v == "true" || v == "1")
             .unwrap_or(false)
+    }
+
+    /// Returns the arguments captured by a catch-all `{name..}` pattern,
+    /// exactly as they were passed (no splitting, no joining).
+    ///
+    /// For an unnamed `{..}` the key is `"rest"`.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // cmd run {payload..}  ->  cmd run "hello world" foo
+    /// let payload = ctx.get_list("payload").unwrap_or(&[]);
+    /// assert_eq!(payload, ["hello world", "foo"]);
+    /// ```
+    pub fn get_list(&self, key: &str) -> Option<&[String]> {
+        self.lists.get(key).map(|v| v.as_slice())
+    }
+
+    /// Same as [`get_list`](Self::get_list), but parses every element into `T`.
+    pub fn get_list_as<T: FromStr>(&self, key: &str) -> Result<Vec<T>, Error>
+    where
+        T::Err: std::error::Error + Send + Sync + 'static,
+    {
+        let items = self
+            .lists
+            .get(key)
+            .ok_or_else(|| ParseError::UnexpectedArgument(key.to_owned()))?;
+
+        items
+            .iter()
+            .map(|raw| {
+                raw.parse::<T>().map_err(|e| {
+                    Error::from(ParseError::InvalidArgument {
+                        key: key.to_owned(),
+                        source: Box::new(e),
+                    })
+                })
+            })
+            .collect()
     }
 }

@@ -865,13 +865,16 @@ fn parse_and_validate_node(
                 }
             }
             TokenSpec::Rest(name) => {
-                let rest_text = clean_words[word_idx..].join(" ");
+                let rest: Vec<String> = clean_words[word_idx..]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
                 let key = if name.is_empty() {
                     "rest".to_string()
                 } else {
                     name.clone()
                 };
-                ctx.args.insert(key, rest_text);
+                ctx.lists.insert(key, rest);
                 word_idx = clean_words.len();
                 break;
             }
