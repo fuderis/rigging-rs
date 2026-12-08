@@ -215,7 +215,10 @@ impl Input {
         let source: Vec<String> = if is_entirely_empty {
             vec![self.placeholder.clone().unwrap_or_default()]
         } else if self.secret {
-            self.lines.iter().map(|l| "*".repeat(char_count(l))).collect()
+            self.lines
+                .iter()
+                .map(|l| "*".repeat(char_count(l)))
+                .collect()
         } else {
             self.lines.clone()
         };
@@ -572,6 +575,24 @@ impl Block<Input> {
         self
     }
 
+    /// Sets the initial text value in the input field (useful for editing existing values).
+    pub fn value(mut self, text: impl Display) -> Self {
+        let normalized = text.to_string().replace("\r\n", "\n").replace('\r', "\n");
+        let lines: Vec<String> = normalized.split('\n').map(String::from).collect();
+
+        let last_line_idx = lines.len().saturating_sub(1);
+        let last_col = char_count(&lines[last_line_idx]);
+
+        self.inner.lines = lines;
+        self.inner.cursor_line = last_line_idx;
+        self.inner.cursor_col = last_col;
+        self.inner.h_scroll.store(0, Ordering::Relaxed);
+        self.inner.history_idx = None;
+        self.inner.saved_draft.clear();
+        self.inner.is_changed = true;
+        self
+    }
+
     /// Sets the placeholder text displayed when the input field is empty.
     pub fn placeholder(mut self, text: impl Display) -> Self {
         self.inner.placeholder = Some(text.to_string());
@@ -707,7 +728,10 @@ mod tests {
         let lines = frame(&mut block, 21, None);
         assert_eq!(lines.len(), 1);
         assert!(crate::utils::ansi::visible_width(&lines[0]) <= 20);
-        assert!(block.inner.cursor_rel_x() < 20, "cursor must not leave the field");
+        assert!(
+            block.inner.cursor_rel_x() < 20,
+            "cursor must not leave the field"
+        );
 
         block.process_key(key(KeyCode::Home));
         let _ = frame(&mut block, 21, None);
