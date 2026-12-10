@@ -3,7 +3,7 @@ name = "rigging"
 description = "An asynchronous TUI framework for Rust designed to create reactive inline terminal interfaces."
 keywords = ["tui", "ui", "terminal", "interface", "framework"]
 categories = ["development-tools"]
-version = "0.9.1"
+version = "0.10.0"
 license = "MIT"
 authors = ["Bulat Sh. <synapdrake@ya.ru>"]
 repository = "https://github.com/fuderis/rigging-rs"
@@ -38,22 +38,25 @@ tree-sitter-go = { version = "0.23", optional = true }
 tree-sitter-json = { version = "0.23", optional = true }
 tree-sitter-yaml = { version = "0.7", optional = true }
 adot-tree-sitter-toml = { version = "0.1.0", optional = true }
+qrcode = { version = "0.15.0", optional = true }
 arc-swap = "1.9.5"
+merman = { version = "0.12.3", default-features = false, features = ["ascii", "all-diagrams"], optional = true }
 
 [features]
-full = ["parser", "render", "widgets", "markdown", "highlight"]
+full = ["parser", "render", "widgets", "markdown", "highlight", "mermaid", "qrcode"]
 
 parser = []
 
 render = ["tokio/sync", "tokio/rt", "tokio/time"]
 widgets = ["render"]
-
-markdown = ["dep:markdown"]
+markdown = ["render", "dep:markdown"]
 highlight = [
-  "dep:tree-sitter", "dep:tree-sitter-highlight", "dep:tree-sitter-rust", "dep:tree-sitter-bash",
+  "markdown", "dep:tree-sitter", "dep:tree-sitter-highlight", "dep:tree-sitter-rust", "dep:tree-sitter-bash",
   "dep:tree-sitter-python", "dep:tree-sitter-javascript", "dep:tree-sitter-typescript", "dep:tree-sitter-go",
   "dep:tree-sitter-json", "dep:tree-sitter-yaml", "dep:adot-tree-sitter-toml"
 ]
+mermaid = ["markdown", "dep:merman"]
+qrcode = ["markdown", "dep:qrcode"]
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "sync"] }
@@ -73,3 +76,11 @@ required-features = ["parser"]
 [[example]]
 name = "scroll"
 required-features = ["widgets"]
+
+[[example]]
+name = "qrcode"
+required-features = ["qrcode", "widgets"]
+
+[[example]]
+name = "mermaid"
+required-features = ["mermaid", "widgets"]

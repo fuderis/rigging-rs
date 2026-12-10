@@ -12,13 +12,11 @@ use crossterm::{
 };
 use std::sync::Arc;
 
-#[cfg(feature = "highlight")]
-use crate::theme::CodeTheme;
 #[cfg(feature = "markdown")]
-use crate::{
-    render::markdown::Markdown,
-    style::{BulletStyle, StripeStyle},
-};
+use crate::render::markdown::Markdown;
+
+#[cfg(feature = "markdown")]
+crate::impl_markdown!(ConfirmPrompt);
 
 /// Confirmation answer.
 ///
@@ -152,64 +150,19 @@ impl Block<ConfirmPrompt> {
         self
     }
 
-    #[cfg(feature = "markdown")]
-    pub fn markdown(mut self, enable: bool) -> Self {
-        if enable && self.inner.markdown.is_none() {
-            self.inner.markdown = Some(Markdown::default());
-        } else if !enable {
-            self.inner.markdown = None;
-        }
-        self
-    }
-
-    #[cfg(feature = "markdown")]
+    /// Sets the widget accent color.
     pub fn accent_color(mut self, color: Color) -> Self {
-        if let Some(md) = self.inner.markdown.take() {
-            self.inner.markdown =
-                Some(md.stripe_color(color).bullet_color(color).code_color(color));
+        #[cfg(feature = "markdown")]
+        if let Some(mut md) = self.inner.markdown.take() {
+            md = md.stripe_color(color).bullet_color(color).code_color(color);
+
+            #[cfg(feature = "qrcode")]
+            {
+                md.qrcode_color = Some(color);
+            }
+
+            self.inner.markdown = Some(md);
         }
-        self
-    }
-
-    #[cfg(feature = "markdown")]
-    pub fn stripe_style(mut self, style: StripeStyle) -> Self {
-        let md = self.inner.markdown.take().unwrap_or_default();
-        self.inner.markdown = Some(md.stripe_style(style));
-        self
-    }
-
-    #[cfg(feature = "markdown")]
-    pub fn stripe_color(mut self, color: Color) -> Self {
-        let md = self.inner.markdown.take().unwrap_or_default();
-        self.inner.markdown = Some(md.stripe_color(color));
-        self
-    }
-
-    #[cfg(feature = "markdown")]
-    pub fn bullet_style(mut self, style: BulletStyle) -> Self {
-        let md = self.inner.markdown.take().unwrap_or_default();
-        self.inner.markdown = Some(md.bullet_style(style));
-        self
-    }
-
-    #[cfg(feature = "markdown")]
-    pub fn bullet_color(mut self, color: Color) -> Self {
-        let md = self.inner.markdown.take().unwrap_or_default();
-        self.inner.markdown = Some(md.bullet_color(color));
-        self
-    }
-
-    #[cfg(feature = "markdown")]
-    pub fn code_color(mut self, color: Color) -> Self {
-        let md = self.inner.markdown.take().unwrap_or_default();
-        self.inner.markdown = Some(md.code_color(color));
-        self
-    }
-
-    #[cfg(all(feature = "markdown", feature = "highlight"))]
-    pub fn code_theme(mut self, theme: CodeTheme) -> Self {
-        let md = self.inner.markdown.take().unwrap_or_default();
-        self.inner.markdown = Some(md.theme(theme));
         self
     }
 }
@@ -288,10 +241,7 @@ impl Widget for ConfirmPrompt {
     }
 
     fn extract_output(&mut self) -> Self::Output {
-        self.output
-            .take()
-            .or(self.default)
-            .unwrap_or(Confirm::No)
+        self.output.take().or(self.default).unwrap_or(Confirm::No)
     }
 }
 

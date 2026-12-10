@@ -10,7 +10,14 @@ pub use context::{Context, SubWidgetPosition};
 pub mod widget;
 pub use widget::{ScrollMode, Widget};
 
-#[cfg(feature = "highlight")]
-pub mod highlight;
 #[cfg(feature = "markdown")]
 pub mod markdown;
+
+#[cfg(feature = "highlight")]
+pub mod highlight;
+
+#[cfg(feature = "qrcode")]
+pub mod qrcode;
+
+#[cfg(feature = "mermaid")]
+pub mod mermaid;

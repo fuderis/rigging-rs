@@ -5,6 +5,10 @@ use crate::{
 
 #[cfg(feature = "highlight")]
 use super::highlight::SyntaxHighlighter;
+#[cfg(feature = "mermaid")]
+use super::mermaid::Mermaid;
+#[cfg(feature = "qrcode")]
+use super::qrcode::QrCode;
 #[cfg(feature = "highlight")]
 use crate::theme::CodeTheme;
 
@@ -14,6 +18,84 @@ use markdown::{
     mdast::{AlignKind, Node},
     to_mdast,
 };
+
+#[macro_export]
+macro_rules! impl_markdown {
+    ($target:ty) => {
+        impl $crate::render::Block<$target> {
+            pub fn markdown(mut self, enable: bool) -> Self {
+                if enable {
+                    if self.inner.markdown.is_none() {
+                        self.inner.markdown = Some($crate::render::markdown::Markdown::default());
+                    }
+                } else {
+                    self.inner.markdown = None;
+                }
+                self
+            }
+
+            pub fn stripe_style(mut self, style: $crate::style::StripeStyle) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.stripe_style(style));
+                self
+            }
+            pub fn stripe_color(mut self, color: $crate::crossterm::style::Color) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.stripe_color(color));
+                self
+            }
+
+            pub fn bullet_style(mut self, style: $crate::style::BulletStyle) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.bullet_style(style));
+                self
+            }
+            pub fn bullet_color(mut self, color: $crate::crossterm::style::Color) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.bullet_color(color));
+                self
+            }
+
+            pub fn code_color(mut self, color: $crate::crossterm::style::Color) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.code_color(color));
+                self
+            }
+            #[cfg(feature = "highlight")]
+            pub fn code_theme(mut self, theme: $crate::theme::CodeTheme) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.code_theme(theme));
+                self
+            }
+
+            #[cfg(feature = "mermaid")]
+            pub fn mermaid_color(mut self, color: $crate::crossterm::style::Color) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.mermaid_color(color));
+                self
+            }
+            #[cfg(feature = "mermaid")]
+            pub fn mermaid_background(mut self, color: $crate::crossterm::style::Color) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.mermaid_background(color));
+                self
+            }
+
+            #[cfg(feature = "qrcode")]
+            pub fn qrcode_color(mut self, color: $crate::crossterm::style::Color) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.qrcode_color(color));
+                self
+            }
+            #[cfg(feature = "qrcode")]
+            pub fn qrcode_background(mut self, color: $crate::crossterm::style::Color) -> Self {
+                let md = self.inner.markdown.take().unwrap_or_default();
+                self.inner.markdown = Some(md.qrcode_background(color));
+                self
+            }
+        }
+    };
+}
 
 /// Markdown rendering settings and terminal formatter.
 #[derive(Clone, Debug)]
@@ -30,10 +112,23 @@ pub struct Markdown {
 
     /// Color applied to inline code spans.
     pub code_color: Option<Color>,
-
     /// Theme settings for code syntax highlighting.
     #[cfg(feature = "highlight")]
-    pub theme: CodeTheme,
+    pub code_theme: CodeTheme,
+
+    /// Color applied to rendered Mermaid diagrams.
+    #[cfg(feature = "mermaid")]
+    pub mermaid_color: Option<Color>,
+    /// Background color applied to rendered Mermaid diagrams.
+    #[cfg(feature = "mermaid")]
+    pub mermaid_background: Option<Color>,
+
+    /// Color of dark QR-code modules.
+    #[cfg(feature = "qrcode")]
+    pub qrcode_color: Option<Color>,
+    /// Color of light QR-code modules and background.
+    #[cfg(feature = "qrcode")]
+    pub qrcode_background: Option<Color>,
 }
 
 impl Default for Markdown {
@@ -43,9 +138,20 @@ impl Default for Markdown {
             stripe_color: Some(Color::DarkGrey),
             bullet_style: BulletStyle::Dot,
             bullet_color: Some(Color::DarkGrey),
+
             code_color: None,
             #[cfg(feature = "highlight")]
-            theme: CodeTheme::default(),
+            code_theme: CodeTheme::default(),
+
+            #[cfg(feature = "mermaid")]
+            mermaid_color: None,
+            #[cfg(feature = "mermaid")]
+            mermaid_background: None,
+
+            #[cfg(feature = "qrcode")]
+            qrcode_color: None,
+            #[cfg(feature = "qrcode")]
+            qrcode_background: None,
         }
     }
 }
@@ -61,7 +167,6 @@ impl Markdown {
         self.stripe_style = style;
         self
     }
-
     /// Sets stripe color for blockquotes and code blocks.
     pub fn stripe_color(mut self, color: Color) -> Self {
         self.stripe_color = Some(color);
@@ -73,7 +178,6 @@ impl Markdown {
         self.bullet_style = style;
         self
     }
-
     /// Sets bullet color for list items.
     pub fn bullet_color(mut self, color: Color) -> Self {
         self.bullet_color = Some(color);
@@ -85,11 +189,36 @@ impl Markdown {
         self.code_color = Some(color);
         self
     }
-
     /// Sets theme for code syntax highlighting.
     #[cfg(feature = "highlight")]
-    pub fn theme(mut self, theme: CodeTheme) -> Self {
-        self.theme = theme;
+    pub fn code_theme(mut self, theme: CodeTheme) -> Self {
+        self.code_theme = theme;
+        self
+    }
+
+    /// Sets foreground color for rendered Mermaid diagrams.
+    #[cfg(feature = "mermaid")]
+    pub fn mermaid_color(mut self, color: Color) -> Self {
+        self.mermaid_color = Some(color);
+        self
+    }
+    /// Sets background color for rendered Mermaid diagrams.
+    #[cfg(feature = "mermaid")]
+    pub fn mermaid_background(mut self, color: Color) -> Self {
+        self.mermaid_background = Some(color);
+        self
+    }
+
+    /// Sets color for dark QR-code modules.
+    #[cfg(feature = "qrcode")]
+    pub fn qrcode_color(mut self, color: Color) -> Self {
+        self.qrcode_color = Some(color);
+        self
+    }
+    /// Sets color for light QR-code modules and background.
+    #[cfg(feature = "qrcode")]
+    pub fn qrcode_background(mut self, color: Color) -> Self {
+        self.qrcode_background = Some(color);
         self
     }
 
@@ -218,7 +347,19 @@ impl Markdown {
                 None => c.value.as_str().dim().to_string(),
             },
 
-            Node::Code(c) => self.render_code_block(c, max_width),
+            Node::Code(c) => {
+                #[cfg(feature = "qrcode")]
+                if matches!(c.lang.as_deref(), Some("qrcode") | Some("qr")) {
+                    return self.render_qrcode_block(c, max_width);
+                }
+
+                #[cfg(feature = "mermaid")]
+                if matches!(c.lang.as_deref(), Some("mermaid") | Some("mmd")) {
+                    return self.render_mermaid_block(c, max_width);
+                }
+
+                self.render_code_block(c, max_width)
+            }
 
             Node::Blockquote(b) => {
                 let bar_char = format!("{} ", self.stripe_style.char());
@@ -358,7 +499,7 @@ impl Markdown {
 
         let mut lines = Vec::new();
 
-        // Header with language tag (if specified)
+        // header with language tag (if specified)
         if let Some(ref lang) = c.lang {
             let trimmed_lang = if ansi::visible_width(lang) > available_width {
                 lang.chars().take(available_width).collect::<String>()
@@ -380,7 +521,7 @@ impl Markdown {
         let highlighted_code = SyntaxHighlighter::highlight(
             &clean_code,
             c.lang.as_deref(),
-            &self.theme,
+            &self.code_theme,
             Some(available_width),
         );
 
@@ -401,6 +542,58 @@ impl Markdown {
         }
 
         lines.join("\n") + "\n"
+    }
+
+    /// Renders QR-code block (`qrcode`, `qr`).
+    #[cfg(feature = "qrcode")]
+    pub fn render_qrcode_block(&self, c: &markdown::mdast::Code, max_width: usize) -> String {
+        let mut qr = QrCode::new();
+        if let Some(col) = self.qrcode_color {
+            qr = qr.qrcode_color(col);
+        }
+        if let Some(bg) = self.qrcode_background {
+            qr = qr.qrcode_background(bg);
+        }
+
+        qr.generate(&c.value, max_width)
+            .unwrap_or_else(|| self.render_code_block(c, max_width))
+    }
+
+    /// Renders Mermaid schemes block.
+    #[cfg(feature = "mermaid")]
+    pub fn render_mermaid_block(&self, c: &markdown::mdast::Code, max_width: usize) -> String {
+        let mermaid = Mermaid::new().max_width(max_width);
+
+        let Some(rendered) = mermaid.generate(&c.value, max_width) else {
+            return self.render_code_block(c, max_width);
+        };
+
+        if self.mermaid_color.is_none() && self.mermaid_background.is_none() {
+            return rendered;
+        }
+
+        let has_trailing_nl = rendered.ends_with('\n');
+        let body = rendered.trim_end_matches('\n');
+        let styled_lines: Vec<String> = body
+            .split('\n')
+            .map(|line| {
+                let mut s = line.stylize();
+                if let Some(col) = self.mermaid_color {
+                    s = s.with(col);
+                }
+                if let Some(bg) = self.mermaid_background {
+                    s = s.on(bg);
+                }
+                s.to_string()
+            })
+            .collect();
+
+        let out = styled_lines.join("\n");
+        if has_trailing_nl {
+            format!("{out}\n")
+        } else {
+            out
+        }
     }
 
     /// Renders tables with dynamically calculated column widths.
@@ -604,7 +797,7 @@ fn wrap_plain_code(code: &str, available_width: usize) -> String {
 }
 
 /// Renders Markdown text using default configurations for quick one-off rendering.
-pub fn markdown(content: impl AsRef<str>, max_width: usize) -> String {
+pub fn render_markdown(content: impl AsRef<str>, max_width: usize) -> String {
     Markdown::default().render(content, max_width)
 }
 
